@@ -17,8 +17,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 LATEX_COMPILE_TIMEOUT_SECONDS = 60
-_MAX_CONCURRENT_COMPILES = 4
-_compile_semaphore = threading.Semaphore(_MAX_CONCURRENT_COMPILES)
+_compile_semaphore = threading.Semaphore(max(1, settings.MAX_CONCURRENT_COMPILES))
 _VALID_LATEX_ENGINES = {"auto", "tectonic", "pdflatex"}
 _RERUN_MARKERS = ("Rerun to get", "Label(s) may have changed", "Rerun LaTeX")
 
@@ -31,9 +30,12 @@ _FORBIDDEN_LATEX_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\\(?:directlua|latelua|luaexec|luadirect)\b", re.IGNORECASE), "Lua execution commands are not allowed."),
     (re.compile(r"\\catcode\b", re.IGNORECASE), r"\catcode overrides are not allowed."),
     (re.compile(r"\\(?:verbatiminput|lstinputlisting|inputminted)\b", re.IGNORECASE), "External file listing commands are not allowed."),
-    (re.compile(r"\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{[^}]*(?:\.\.[/\\]|[/\\]~|[A-Za-z]:[/\\])", re.IGNORECASE), "External or traversal file paths are not allowed."),
-    (re.compile(r"\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{\s*(?:/|~[/\\])", re.IGNORECASE), "Absolute or home-relative file paths are not allowed."),
-    (re.compile(r"\\(?:input|include)\s*(?:\[[^\]]*\])?\s*\{", re.IGNORECASE), r"\input and \include are not allowed for security reasons."),
+    (re.compile(r"(?<!\\)\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{[^}]*(?:\.\.[/\\]|[/\\]~|[A-Za-z]:[/\\])", re.IGNORECASE), "External or traversal file paths are not allowed."),
+    (re.compile(r"(?<!\\)\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{\s*(?:/|~[/\\])", re.IGNORECASE), "Absolute or home-relative file paths are not allowed."),
+    (re.compile(r"(?<!\\)\\(?:input|include)\b", re.IGNORECASE), r"\input and \include are not allowed for security reasons."),
+    (re.compile(r"(?<!\\)\\(?:csname|endcsname)\b", re.IGNORECASE), r"\csname dynamic macro execution is not allowed."),
+    (re.compile(r"(?<!\\)\\(?:filecontents|begin\s*\{\s*filecontents\*?\s*\})", re.IGNORECASE), "Writing files with filecontents is not allowed."),
+    (re.compile(r"(?<!\\)\\(?:import|subimport|includefrom|subfile)\b", re.IGNORECASE), "External file import commands are not allowed."),
     (re.compile(r"\\pdf(?:obj|primitive|escape)\b", re.IGNORECASE), "Low-level PDF primitive commands are not allowed."),
 ]
 
@@ -55,6 +57,7 @@ _ALLOWED_ENV_KEYS = (
     "TEXMFDIST",
     "TEXMFHOME",
     "TEXINPUTS",
+    "XDG_CACHE_HOME",
 )
 
 

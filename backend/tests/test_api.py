@@ -7,12 +7,14 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.main as main_module
-from app.config import settings
+from app.config import Settings, settings
 from app.database import Base, get_db
 from app.models import Resume, User
 from app.rate_limit import reset_rate_limits
 from app.services import latex_compiler
-from app.services.latex_compiler import LatexCompileError, compile_latex_to_pdf, detect_latex_engine
+from app.services.jd_parser import parse_jd_file
+from app.services.latex_compiler import LatexCompileError, _build_safe_env, compile_latex_to_pdf, detect_latex_engine
+from app.services.resume_agent import LLMServiceError, _strip_markdown_fences, generate_tailored_latex
 
 
 @pytest.fixture()
@@ -198,12 +200,102 @@ def test_resume_history_crud_and_cross_user_isolation(client: TestClient):
 def test_latex_security_validation_blocks_dangerous_commands():
     for malicious in (
         r"\documentclass{article}\begin{document}\input{/etc/passwd}\end{document}",
+        r"\documentclass{article}\begin{document}\input /etc/passwd\end{document}",
         r"\documentclass{article}\begin{document}\immediate\write18{id}\end{document}",
         r"\documentclass{article}\usepackage{shellesc}\begin{document}Hi\end{document}",
         r"\documentclass{article}\begin{document}\includegraphics{../../.env}\end{document}",
+        r"\documentclass{article}\begin{document}\csname input\endcsname{/etc/passwd}\end{document}",
+        r"\documentclass{article}\begin{filecontents}{x.txt}hi\end{filecontents}\begin{document}Hi\end{document}",
+        r"\documentclass{article}\begin{document}\import{/etc/}{passwd}\end{document}",
     ):
         with pytest.raises(LatexCompileError, match="security check"):
             compile_latex_to_pdf(malicious)
+
+
+def test_database_url_normalization():
+    s1 = Settings(DATABASE_URL="postgres://u:p@host:5432/db")
+    s2 = Settings(DATABASE_URL="postgresql://u:p@host:5432/db")
+    s3 = Settings(DATABASE_URL="postgresql+psycopg://u:p@host:5432/db")
+    assert s1.DATABASE_URL == "postgresql+psycopg://u:p@host:5432/db"
+    assert s2.DATABASE_URL == "postgresql+psycopg://u:p@host:5432/db"
+    assert s3.DATABASE_URL == "postgresql+psycopg://u:p@host:5432/db"
+
+
+def test_safe_env_preserves_xdg_cache_home_and_strips_secrets(monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", "/opt/tectonic-cache")
+    monkeypatch.setenv("API_KEY", "super-secret-key")
+    monkeypatch.setenv("JWT_SECRET_KEY", "super-secret-jwt")
+    env = _build_safe_env()
+    assert env["XDG_CACHE_HOME"] == "/opt/tectonic-cache"
+    assert "API_KEY" not in env
+    assert "JWT_SECRET_KEY" not in env
+
+
+def test_generate_tailored_latex_rejects_empty_llm_output():
+    from app.schemas import MasterProfile
+
+    with patch("app.services.resume_agent._call_llm", return_value="   "):
+        with pytest.raises(LLMServiceError, match="empty response"):
+            generate_tailored_latex(MasterProfile(), "Looking for a Python engineer.")
+
+
+def test_rate_limit_uses_x_forwarded_for_when_proxy_trusted(client: TestClient):
+    with patch.object(settings, "TRUST_PROXY_HEADERS", True):
+        for i in range(5):
+            res = client.post(
+                "/api/auth/register",
+                json={"name": f"A{i}", "email": f"ip1_{i}@example.com", "password": "password123"},
+                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+            )
+            assert res.status_code == 201
+        blocked = client.post(
+            "/api/auth/register",
+            json={"name": "A5", "email": "ip1_5@example.com", "password": "password123"},
+            headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+        )
+        assert blocked.status_code == 429
+        other_user = client.post(
+            "/api/auth/register",
+            json={"name": "B0", "email": "ip2_0@example.com", "password": "password123"},
+            headers={"X-Forwarded-For": "203.0.113.20, 10.0.0.1"},
+        )
+        assert other_user.status_code == 201
+
+
+def test_strip_markdown_fences_handles_preamble_and_epilogue():
+    raw = "Sure!\n```latex\n\\documentclass{article}\n\\begin{document}Hi\\end{document}\n```\nDone!"
+    assert _strip_markdown_fences(raw) == "\\documentclass{article}\n\\begin{document}Hi\\end{document}"
+
+
+def test_docx_parser_extracts_tables():
+    import io
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("Job Title: Backend Engineer")
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Skill"
+    table.cell(0, 1).text = "PostgreSQL"
+    buf = io.BytesIO()
+    doc.save(buf)
+    parsed = parse_jd_file("jd.docx", buf.getvalue())
+    assert "Backend Engineer" in parsed
+    assert "PostgreSQL" in parsed
+
+
+def test_auth_register_rate_limit(client: TestClient):
+    for i in range(5):
+        res = client.post(
+            "/api/auth/register",
+            json={"name": f"User {i}", "email": f"rl{i}@example.com", "password": "password123"},
+        )
+        assert res.status_code == 201
+    blocked = client.post(
+        "/api/auth/register",
+        json={"name": "User 5", "email": "rl5@example.com", "password": "password123"},
+    )
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
 
 
 def test_invalid_latex_engine_raises_error():

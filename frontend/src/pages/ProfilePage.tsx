@@ -116,6 +116,11 @@ export function ProfilePage() {
       return { error: "Full Name is required before saving your Master Profile." };
     }
 
+    const emailTrimmed = profile.personal.email.trim();
+    if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      return { error: "Please enter a valid email address (or leave it blank)." };
+    }
+
     const urlChecks: Array<[string, string]> = [
       ["LinkedIn URL", profile.personal.linkedin_url],
       ["GitHub URL", profile.personal.github_url],

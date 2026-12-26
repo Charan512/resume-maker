@@ -161,6 +161,13 @@ export function BuilderPage() {
     setUploadedFilename(file.name);
     try {
       const res = await api.parseJdFile(file);
+      if (!res.jd_text || !res.jd_text.trim()) {
+        setUploadedFilename(null);
+        setError(
+          `No selectable text was found in "${file.name}". If it is a scanned/image-only PDF, please paste the job description text manually.`
+        );
+        return;
+      }
       setJdText(res.jd_text);
     } catch (err) {
       setUploadedFilename(null);
@@ -309,7 +316,8 @@ export function BuilderPage() {
       setUploadedFilename(null);
       setHistoryOpen(false);
       setJdOpen(false);
-      const compiled = await api.compileResume(detail.latex_code, detail.id);
+      // Compile without passing detail.id so merely previewing doesn't bump updated_at
+      const compiled = await api.compileResume(detail.latex_code);
       if (reqId !== requestIdRef.current) return;
       setPageCount(compiled.page_count);
       updatePdfFromBase64(compiled.pdf_base64);

@@ -6,22 +6,38 @@ from collections import defaultdict, deque
 from fastapi import Depends, HTTPException, Request, status
 
 from app.auth import get_current_user
+from app.config import settings
 from app.models import User
 
 _lock = threading.Lock()
 _buckets: dict[str, deque[float]] = defaultdict(deque)
+_last_prune = 0.0
+_PRUNE_INTERVAL_SECONDS = 300.0
 
 
 def reset_rate_limits() -> None:
     """Clear all in-memory rate limit buckets (intended for tests)."""
+    global _last_prune
     with _lock:
         _buckets.clear()
+        _last_prune = 0.0
+
+
+def _prune_stale_buckets(now: float, max_age: float) -> None:
+    global _last_prune
+    if now - _last_prune < _PRUNE_INTERVAL_SECONDS:
+        return
+    stale_keys = [key for key, dq in _buckets.items() if not dq or (now - dq[-1]) > max_age]
+    for key in stale_keys:
+        del _buckets[key]
+    _last_prune = now
 
 
 def _enforce_limit(key: str, max_requests: int, window_seconds: int) -> None:
     now = time.monotonic()
     cutoff = now - window_seconds
     with _lock:
+        _prune_stale_buckets(now, window_seconds)
         bucket = _buckets[key]
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
@@ -35,6 +51,16 @@ def _enforce_limit(key: str, max_requests: int, window_seconds: int) -> None:
         bucket.append(now)
 
 
+def _get_client_ip(request: Request) -> str:
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        if forwarded_for:
+            first_ip = forwarded_for.split(",", 1)[0].strip()
+            if first_ip:
+                return first_ip
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit_by_ip(scope: str, max_requests: int, window_seconds: int):
     """In-memory sliding-window rate limiter keyed by client IP.
 
@@ -43,8 +69,7 @@ def rate_limit_by_ip(scope: str, max_requests: int, window_seconds: int):
     """
 
     def dependency(request: Request) -> None:
-        client_ip = request.client.host if request.client else "unknown"
-        _enforce_limit(f"{scope}:ip:{client_ip}", max_requests, window_seconds)
+        _enforce_limit(f"{scope}:ip:{_get_client_ip(request)}", max_requests, window_seconds)
 
     return dependency
 

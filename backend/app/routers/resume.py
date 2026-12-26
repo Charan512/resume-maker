@@ -108,7 +108,7 @@ def generate_resume(
     except ValidationError as exc:
         logger.warning("Invalid stored profile_json for user_id=%s during generate", current_user.id)
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Stored profile data is invalid or outdated. Please review and re-save your Master Profile.",
         ) from exc
 

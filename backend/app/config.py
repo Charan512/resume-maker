@@ -1,6 +1,7 @@
 import warnings
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-secret-key-change-in-production"
@@ -19,6 +20,8 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "gemini"
     LLM_MODEL: str = "gemini-2.5-flash"
     LATEX_ENGINE: str = "auto"
+    MAX_CONCURRENT_COMPILES: int = 2
+    TRUST_PROXY_HEADERS: bool = False
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     model_config = SettingsConfigDict(
@@ -26,6 +29,18 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        # Render / Neon / Supabase often provide postgres:// or postgresql:// URLs;
+        # SQLAlchemy + psycopg v3 requires the postgresql+psycopg:// driver scheme.
+        trimmed = value.strip()
+        if trimmed.startswith("postgres://"):
+            return "postgresql+psycopg://" + trimmed[len("postgres://") :]
+        if trimmed.startswith("postgresql://"):
+            return "postgresql+psycopg://" + trimmed[len("postgresql://") :]
+        return trimmed
 
     def model_post_init(self, __context) -> None:
         is_prod = self.ENVIRONMENT.strip().lower() in {"production", "prod"}
