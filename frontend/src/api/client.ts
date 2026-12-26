@@ -113,7 +113,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (res.status === 401 && path !== "/auth/login" && path !== "/auth/register") {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
-    window.location.href = "/login";
+    sessionStorage.setItem("authNotice", "Your session expired. Please sign in again.");
+    window.dispatchEvent(new Event("auth:expired"));
     throw new Error("Session expired. Please log in again.");
   }
   if (!res.ok) {
