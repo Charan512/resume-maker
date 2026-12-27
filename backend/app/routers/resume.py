@@ -132,8 +132,13 @@ def generate_resume(
         except LatexCompileError as first_err:
             logger.info("Initial compile failed for user_id=%s; attempting LLM fix", current_user.id)
             try:
-                latex_code = fix_latex_compile_error(latex_code, first_err.log, engine=first_err.engine)
+                repaired_latex = fix_latex_compile_error(latex_code, first_err.log, engine=first_err.engine)
             except LLMServiceError:
+                raise first_err
+            if r"\documentclass" in repaired_latex and r"\end{document}" in repaired_latex:
+                latex_code = repaired_latex
+            else:
+                logger.warning("LLM repair returned incomplete LaTeX; keeping original source")
                 raise first_err
             pdf_bytes, page_count = compile_latex_to_pdf(latex_code)
 

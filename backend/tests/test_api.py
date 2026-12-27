@@ -201,6 +201,7 @@ def test_latex_security_validation_blocks_dangerous_commands():
     for malicious in (
         r"\documentclass{article}\begin{document}\input{/etc/passwd}\end{document}",
         r"\documentclass{article}\begin{document}\input /etc/passwd\end{document}",
+        r"\documentclass{article}\begin{document}\\\input{/etc/passwd}\end{document}",
         r"\documentclass{article}\begin{document}\immediate\write18{id}\end{document}",
         r"\documentclass{article}\usepackage{shellesc}\begin{document}Hi\end{document}",
         r"\documentclass{article}\begin{document}\includegraphics{../../.env}\end{document}",
@@ -241,25 +242,37 @@ def test_generate_tailored_latex_rejects_empty_llm_output():
 
 def test_rate_limit_uses_x_forwarded_for_when_proxy_trusted(client: TestClient):
     with patch.object(settings, "TRUST_PROXY_HEADERS", True):
+        # Spoofed leftmost IP changes each request; rightmost proxy-appended IP stays the same
         for i in range(5):
             res = client.post(
                 "/api/auth/register",
                 json={"name": f"A{i}", "email": f"ip1_{i}@example.com", "password": "password123"},
-                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+                headers={"X-Forwarded-For": f"198.51.100.{i}, 203.0.113.10"},
             )
             assert res.status_code == 201
         blocked = client.post(
             "/api/auth/register",
             json={"name": "A5", "email": "ip1_5@example.com", "password": "password123"},
-            headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+            headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.10"},
         )
         assert blocked.status_code == 429
         other_user = client.post(
             "/api/auth/register",
             json={"name": "B0", "email": "ip2_0@example.com", "password": "password123"},
-            headers={"X-Forwarded-For": "203.0.113.20, 10.0.0.1"},
+            headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.20"},
         )
         assert other_user.status_code == 201
+
+
+def test_detect_latex_engine_does_not_cache_none():
+    latex_compiler._engine_cache.clear()
+    with patch.object(settings, "LATEX_ENGINE", "tectonic"):
+        with patch("app.services.latex_compiler.shutil.which", return_value=None):
+            assert detect_latex_engine() is None
+            assert "tectonic" not in latex_compiler._engine_cache
+        with patch("app.services.latex_compiler.shutil.which", return_value="/usr/local/bin/tectonic"):
+            assert detect_latex_engine() == ("tectonic", "/usr/local/bin/tectonic")
+    latex_compiler._engine_cache.clear()
 
 
 def test_strip_markdown_fences_handles_preamble_and_epilogue():
@@ -300,7 +313,7 @@ def test_auth_register_rate_limit(client: TestClient):
 
 def test_invalid_latex_engine_raises_error():
     with patch.object(settings, "LATEX_ENGINE", "xelatex"):
-        latex_compiler._detect_latex_engine_cached.cache_clear()
+        latex_compiler._engine_cache.clear()
         with pytest.raises(LatexCompileError, match="Invalid LATEX_ENGINE"):
             detect_latex_engine()
 

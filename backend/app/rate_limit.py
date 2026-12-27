@@ -55,9 +55,11 @@ def _get_client_ip(request: Request) -> str:
     if settings.TRUST_PROXY_HEADERS:
         forwarded_for = request.headers.get("x-forwarded-for", "")
         if forwarded_for:
-            first_ip = forwarded_for.split(",", 1)[0].strip()
-            if first_ip:
-                return first_ip
+            # Behind a single reverse proxy (e.g. Render), the rightmost IP is the one
+            # appended by the trusted proxy and cannot be spoofed by client headers.
+            last_ip = forwarded_for.split(",")[-1].strip()
+            if last_ip:
+                return last_ip
     return request.client.host if request.client else "unknown"
 
 

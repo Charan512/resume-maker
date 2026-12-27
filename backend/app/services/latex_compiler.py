@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from functools import lru_cache
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -24,19 +23,19 @@ _RERUN_MARKERS = ("Rerun to get", "Label(s) may have changed", "Rerun LaTeX")
 # Patterns that allow shell execution, file I/O outside the build directory,
 # or dynamic macro manipulation in untrusted LaTeX source.
 _FORBIDDEN_LATEX_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\\write18\b", re.IGNORECASE), r"\write18 is not allowed."),
-    (re.compile(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bshellesc\b[^}]*\}", re.IGNORECASE), "The shellesc package is not allowed."),
-    (re.compile(r"\\(?:openin|openout|newwrite|newread|closein|closeout|read|readline)\b", re.IGNORECASE), "Direct LaTeX file I/O commands are not allowed."),
-    (re.compile(r"\\(?:directlua|latelua|luaexec|luadirect)\b", re.IGNORECASE), "Lua execution commands are not allowed."),
-    (re.compile(r"\\catcode\b", re.IGNORECASE), r"\catcode overrides are not allowed."),
-    (re.compile(r"\\(?:verbatiminput|lstinputlisting|inputminted)\b", re.IGNORECASE), "External file listing commands are not allowed."),
-    (re.compile(r"(?<!\\)\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{[^}]*(?:\.\.[/\\]|[/\\]~|[A-Za-z]:[/\\])", re.IGNORECASE), "External or traversal file paths are not allowed."),
-    (re.compile(r"(?<!\\)\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{\s*(?:/|~[/\\])", re.IGNORECASE), "Absolute or home-relative file paths are not allowed."),
-    (re.compile(r"(?<!\\)\\(?:input|include)\b", re.IGNORECASE), r"\input and \include are not allowed for security reasons."),
-    (re.compile(r"(?<!\\)\\(?:csname|endcsname)\b", re.IGNORECASE), r"\csname dynamic macro execution is not allowed."),
-    (re.compile(r"(?<!\\)\\(?:filecontents|begin\s*\{\s*filecontents\*?\s*\})", re.IGNORECASE), "Writing files with filecontents is not allowed."),
-    (re.compile(r"(?<!\\)\\(?:import|subimport|includefrom|subfile)\b", re.IGNORECASE), "External file import commands are not allowed."),
-    (re.compile(r"\\pdf(?:obj|primitive|escape)\b", re.IGNORECASE), "Low-level PDF primitive commands are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\write18\b", re.IGNORECASE), r"\write18 is not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\usepackage(?:\[[^\]]*\])?\{[^}]*\bshellesc\b[^}]*\}", re.IGNORECASE), "The shellesc package is not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:openin|openout|newwrite|newread|closein|closeout|read|readline)\b", re.IGNORECASE), "Direct LaTeX file I/O commands are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:directlua|latelua|luaexec|luadirect)\b", re.IGNORECASE), "Lua execution commands are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\catcode\b", re.IGNORECASE), r"\catcode overrides are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:verbatiminput|lstinputlisting|inputminted)\b", re.IGNORECASE), "External file listing commands are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{[^}]*(?:\.\.[/\\]|[/\\]~|[A-Za-z]:[/\\])", re.IGNORECASE), "External or traversal file paths are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:input|include|includegraphics)\s*(?:\[[^\]]*\])?\s*\{\s*(?:/|~[/\\])", re.IGNORECASE), "Absolute or home-relative file paths are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:input|include)\b", re.IGNORECASE), r"\input and \include are not allowed for security reasons."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:csname|endcsname)\b", re.IGNORECASE), r"\csname dynamic macro execution is not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:filecontents|begin\s*\{\s*filecontents\*?\s*\})", re.IGNORECASE), "Writing files with filecontents is not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\(?:import|subimport|includefrom|subfile)\b", re.IGNORECASE), "External file import commands are not allowed."),
+    (re.compile(r"(?<!\\)(?:\\\\)*\\pdf(?:obj|primitive|escape)\b", re.IGNORECASE), "Low-level PDF primitive commands are not allowed."),
 ]
 
 _ALLOWED_ENV_KEYS = (
@@ -73,8 +72,8 @@ class LatexCompileError(Exception):
 
 def _validate_latex_safety(latex_code: str) -> None:
     """Reject LaTeX source containing dangerous shell/file I/O primitives."""
-    # Strip unescaped % comments so commented-out text doesn't trigger false positives
-    uncommented = re.sub(r"(?<!\\)%.*$", "", latex_code, flags=re.MULTILINE)
+    # Strip unescaped % comments while preserving escaped \% and handling \\% (line break + comment)
+    uncommented = re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", latex_code, flags=re.MULTILINE)
     for pattern, reason in _FORBIDDEN_LATEX_PATTERNS:
         if pattern.search(uncommented):
             logger.warning("Blocked unsafe LaTeX input: %s", reason)
@@ -90,8 +89,10 @@ def _build_safe_env() -> dict[str, str]:
     return safe_env
 
 
-@lru_cache(maxsize=4)
-def _detect_latex_engine_cached(preferred: str) -> tuple[str, str] | None:
+_engine_cache: dict[str, tuple[str, str]] = {}
+
+
+def _detect_latex_engine_uncached(preferred: str) -> tuple[str, str] | None:
     if preferred in {"tectonic", "pdflatex"}:
         found = shutil.which(preferred)
         return (preferred, found) if found else None
@@ -119,7 +120,12 @@ def detect_latex_engine() -> tuple[str, str] | None:
             f"Invalid LATEX_ENGINE '{settings.LATEX_ENGINE}'. Allowed values: auto, tectonic, pdflatex.",
             log=f"Unsupported LATEX_ENGINE: {settings.LATEX_ENGINE}",
         )
-    return _detect_latex_engine_cached(preferred)
+    if preferred in _engine_cache:
+        return _engine_cache[preferred]
+    detected = _detect_latex_engine_uncached(preferred)
+    if detected is not None:
+        _engine_cache[preferred] = detected
+    return detected
 
 
 def _run_latex_command(cmd: list[str], cwd: Path, env: dict[str, str], engine: str) -> subprocess.CompletedProcess[str]:
